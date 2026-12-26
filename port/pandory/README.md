@@ -33,15 +33,26 @@ P1 arrows, A B C = LP MP HP, D E F = LK MK HK, `1` Start, `I` coin. P2 PageUp/Pa
 Start, `9` coin. Start also puts in a coin. Hold Start + button 1 = test menu, + button 2 = service coin, + button 4 = quit.
 The mapping is `port/pandory/pandory_keys.h` (pure functions).
 
+## Speed: threads and GPU
+
+The game is the decompiled arcade program, so its picture is drawn by the CPU (`port/cps3/cps3_video.c`), and the Mali-400 only scales and shows
+it (SDL's GLES2 renderer, one 384x224 texture). The drawing is cut into strips of 16 rows that do not depend on each other; `render_pool.c` lets up to
+4 threads take strips (the game thread too) while the game thread's own sound work runs beside them. The pixels are the same as the one-thread
+renderer's (tests above). Game logic stays on one thread: it is the arcade's cooperative program. The sprite blending cannot go to the GPU as it is:
+the arcade ORs alpha bits into the colour *index* buffer, which needs a read of what is already drawn, and a Mali-400 (GLES2, no framebuffer fetch) cannot.
+
 ## Tests
 
 * `sh port/pandory/tests/keys_test.sh` : the key logic (every button, the Start filter, the shortcuts) and 8 mutants that must fail.
 * `sh port/pandory/tests/scaling_host.sh` : the picture scaling in a host-native build at 640x480, 1280x720 and the bonus sizes, and 3 mutants. No ROM.
 * `sh port/pandory/tests/buttons_test.sh <sfiiin.zip>` : every cabinet button through the game's own input words (ARM test build under qemu with the
   device's SDL); needs `-DSFN_PANDORY_TEST=ON` in `build/pandory-test`; `tests/build_mutants.sh` builds the mutants that must fail.
+* `sh port/pandory/tests/video_fuzz.sh [--quick]` : the picture drawn in strips on 1 to 4 threads against the upstream one-thread renderer
+  (`tests/video_ref.c`, a copy of upstream's `cps3_video.c` taken at 5117dc4) on random video memory (qemu, device SDL), and 7 mutants that must fail. No ROM.
+  In the ARM test build `SFN_TEST_COMPARE=1` does the same on every drawn frame of the real game (5200 frames of title, character select and a fight: 0 different).
 * `tests/scaling_test.sh <sfiiin.zip>` : the same scaling check on the real ARM build under qemu (software renderer of SDL 2.0.7: block
   exactness is only checked host-side, SDL 2.0.7's software stretch is uneven by a pixel).
 
 ## Switches
 
-`SFN_PROFILE=1` (frame timing), `SFN_FRAMESKIP=0`, `SFN_SCALE=auto|integer|fit`, `SFN_SHAPE=square|43`; `settings.ini`: `REGION`, `SCREEN`, `SCALE`.
+`SFN_PROFILE=1` (frame timing), `SFN_FRAMESKIP=0`, `SFN_THREADS=1..4` (threads that draw the picture; default: the CPU count, at most 4), `SFN_SCALE=auto|integer|fit`, `SFN_SHAPE=square|43`; `settings.ini`: `REGION`, `SCREEN`, `SCALE`.

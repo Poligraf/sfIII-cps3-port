@@ -23,6 +23,12 @@ void cps3_set_inputs(u32 a, u32 b, u32 c) { (void)a; (void)b; (void)c; }
 void cps3_sound_render(s16* o, u32 n) { memset(o, 0, n * 4); }
 void cps3_sound_reset(void) {}
 void cps3_video_size(s32* w, s32* h) { *w = 384; *h = 224; }
+/* the render pool and the upstream-renderer comparison are not part of the picture test: one thread, nothing to compare */
+int rpool_start(int t) { (void)t; return 1; }
+void rpool_stop(void) {}
+int rpool_threads(void) { return 1; }
+void rpool_render(u32* f, s32 p, void (*o)(void)) { (void)f; (void)p; (void)o; }
+void ref_cps3_video_render(u32* f, s32 pitch) { (void)f; (void)pitch; }
 void cps3_video_render(u32* f, s32 pitch) {
     s32 x, y;
     int smooth = getenv("SFN_TEST_PATTERN") != NULL;    /* a gradient: a fitted (non-integer) picture can be compared with it */

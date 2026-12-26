@@ -33,7 +33,8 @@ AUDIODEV=internal; export AUDIODEV
 HOLD=""; for P in $(fuser /dev/snd/pcmC*p 2>/dev/null); do case "$P" in *[!0-9]*) continue;; esac; HOLD="$HOLD $P($(cat /proc/$P/comm 2>/dev/null))"; done   # BusyBox fuser: no -v
 echo "audio: /tmp/alsa_device.cfg = $(cat /tmp/alsa_device.cfg 2>/dev/null), AUDIODEV=$AUDIODEV, card held by:${HOLD:- nobody}" >> "$LOG"
 echo "volume: mixer at $(amixer cget name='Master Playback Volume' 2>/dev/null | sed -n 's/.*: values=//p')" >> "$LOG"
-# SFN_PROFILE=1 logs the frame timing every 120 frames; SFN_FRAMESKIP=0 turns the frame skip off.
+# SFN_PROFILE=1 logs the frame timing every 120 frames; SFN_FRAMESKIP=0 turns the frame skip off; SFN_THREADS=1..4 sets how many threads draw
+# the picture (not set here: the default is the number of cores, at most 4).
 HOME="$GAME_DIR" \
 SFN_PROFILE=1 \
     ./"$BIN_NAME" roms/sfiiin.zip "$@" >> "$LOG" 2>&1

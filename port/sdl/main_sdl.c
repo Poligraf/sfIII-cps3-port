@@ -28,6 +28,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "pandory_keys.h"
+#include "render_pool.h"
 #endif
 
 #include "types.h"
@@ -343,6 +344,46 @@ static void sound_frame(void) {
     }
 }
 
+#ifdef SFN_TEST
+/* the one-thread renderer of the upstream commit (tests/video_ref.c, renamed): every drawn frame is compared with it */
+void ref_cps3_video_render(u32* frame, s32 pitch);
+static u32 ref_frame[CPS3_VIDEO_MAX_H][CPS3_VIDEO_MAX_W];
+static int cmp_on = -1, cmp_frames, cmp_bad;
+static void compare_frame(s32 w, s32 h) {
+    s32 y, x;
+    if (cmp_on < 0) {
+        cmp_on = getenv("SFN_TEST_COMPARE") != NULL;
+    }
+    if (!cmp_on) {
+        return;
+    }
+    ref_cps3_video_render(&ref_frame[0][0], CPS3_VIDEO_MAX_W);
+    cmp_frames++;
+    for (y = 0; y < h; y++) {
+        for (x = 0; x < w; x++) {
+            if (frame[y][x] != ref_frame[y][x]) {
+                if (cmp_bad++ < 5) {
+                    fprintf(stderr, "compare: frame %d differs at x %d y %d: %08x, the one-thread renderer gives %08x\n", cmp_frames, x, y,
+                            frame[y][x], ref_frame[y][x]);
+                }
+                return;
+            }
+        }
+    }
+}
+#endif
+
+#ifdef SFN_PANDORY
+static double now_ms(void);
+static double sound_ms;
+/* sound_frame, timed; on the game thread, while the other cores draw the picture */
+static void sound_timed(void) {
+    double a = now_ms();
+    sound_frame();
+    sound_ms += now_ms() - a;
+}
+#endif
+
 #define TITLE "Street Fighter III New Generation"
 
 static int is_file(const char* path) {
@@ -639,21 +680,23 @@ static double now_ms(void) {
 }
 
 /* every 120 frames: where a frame's time goes (the budget is 16.8 ms) */
+static double draw_ms;      /* of the picture: the drawing alone (render_pool.c), the rest is upload + scale + present */
 static void prof_add(double game, double sound, double picture, double wait) {
-    static double sg, ss, sp, sw, since;
+    static double sg, ss, sp, sw, sd, since;
     static int n;
     if (n == 0) {
         since = now_ms();
     }
     if (game + sound + picture + wait > 100.0) {    /* a pause: not a frame */
         n = 0;
-        sg = ss = sp = sw = 0;
+        sg = ss = sp = sw = sd = 0;
         return;
     }
     sg += game;
     ss += sound;
     sp += picture;
     sw += wait;
+    sd += draw_ms;
     if (++n == 120) {
         double dt = now_ms() - since;
         FILE* f = fopen("/proc/self/status", "r");
@@ -667,10 +710,10 @@ static void prof_add(double game, double sound, double picture, double wait) {
         if (f != NULL) {
             fclose(f);
         }
-        fprintf(stderr, "profile: %.1f fps | game %.1f sound %.1f picture %.1f | wait %.1f ms a frame | %d of 120 pictures skipped | rss %ld kB\n",
-                n * 1000.0 / dt, sg / n, ss / n, sp / n, sw / n, skipped, rss);
+        fprintf(stderr, "profile: %.1f fps | game %.1f sound %.1f picture %.1f = draw %.1f on %d threads (the sound runs inside it) + upload and present | wait %.1f ms a frame | %d of 120 pictures skipped | rss %ld kB\n",
+                n * 1000.0 / dt, sg / n, ss / n, sp / n, sd / n, rpool_threads(), sw / n, skipped, rss);
         n = 0;
-        sg = ss = sp = sw = 0;
+        sg = ss = sp = sw = sd = 0;
         skipped = 0;
     }
 }
@@ -782,6 +825,18 @@ int main(int argc, char** argv) {
     frameskip_on = getenv("SFN_FRAMESKIP") == NULL || atoi(getenv("SFN_FRAMESKIP")) != 0;
     exit_frames = getenv("SFN_EXIT_FRAMES") != NULL ? atoi(getenv("SFN_EXIT_FRAMES")) : 0;
     fprintf(stderr, "frame skip: %s (1 in a row at most)\n", frameskip_on ? "on" : "off");
+    {
+        /* the picture is drawn in strips by several threads (render_pool.c); SFN_THREADS=1 draws on the game thread only */
+        int want = SDL_GetCPUCount();
+        if (want > 4) {
+            want = 4;
+        }
+        if (getenv("SFN_THREADS") != NULL) {
+            want = atoi(getenv("SFN_THREADS"));
+        }
+        want = rpool_start(want);
+        fprintf(stderr, "render threads: %d (%d CPUs; SFN_THREADS=1 draws on the game thread only)\n", want, SDL_GetCPUCount());
+    }
     fprintf(stderr, "profile: %s\n", prof_on ? "on" : "off (set SFN_PROFILE=1 in the launcher)");
 #endif
     while (running) {
@@ -816,16 +871,33 @@ int main(int argc, char** argv) {
         }
 #endif
 #endif
-        sound_frame();
 #ifdef SFN_PANDORY
+        sound_ms = 0;
+        if (skip_picture || rpool_threads() < 2) {
+            sound_timed();              /* otherwise it runs while the other cores draw */
+        }
         t2 = now_ms();
         if (skip_picture) {
+            draw_ms = 0;
             skipped++;          /* the previous picture stays on screen; game, sound and input went on at full speed */
         } else
 #endif
         {
+#ifdef SFN_PANDORY
+            if (rpool_threads() > 1) {
+                rpool_render(&frame[0][0], CPS3_VIDEO_MAX_W, sound_timed);
+            } else {
+                cps3_video_render(&frame[0][0], CPS3_VIDEO_MAX_W);
+            }
+            draw_ms = now_ms() - t2;
+#else
+            sound_frame();
             cps3_video_render(&frame[0][0], CPS3_VIDEO_MAX_W);
+#endif
             cps3_video_size(&w, &h);
+#ifdef SFN_TEST
+            compare_frame(w, h);
+#endif
             SDL_UpdateTexture(tex, NULL, frame, CPS3_VIDEO_MAX_W * 4);
             draw_picture(ren, tex, w, h);
 #ifdef SFN_TEST
@@ -885,7 +957,7 @@ int main(int argc, char** argv) {
                 wait_ms = (double)(next - now) * 1000.0 / (double)freq;
             }
             if (prof_on) {
-                prof_add(t1 - t0, t2 - t1, t3 - t2, wait_ms);
+                prof_add(t1 - t0, sound_ms, t3 - t2, wait_ms);
             }
 #endif
             if (now < next) {
@@ -895,6 +967,14 @@ int main(int argc, char** argv) {
             }
         }
     }
+#ifdef SFN_PANDORY
+    rpool_stop();
+#ifdef SFN_TEST
+    if (cmp_on > 0) {
+        fprintf(stderr, "compare: %d frames drawn, %d different from the one-thread renderer\n", cmp_frames, cmp_bad);
+    }
+#endif
+#endif
     if (audio_dev != 0) {
         SDL_CloseAudioDevice(audio_dev);
         SDL_FreeAudioStream(audio_conv);

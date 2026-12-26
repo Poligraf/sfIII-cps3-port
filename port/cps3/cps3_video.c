@@ -24,14 +24,17 @@ typedef struct {
 } CLIP;
 
 static u32 renderbuffer[RB_H][RB_W];
-static u32 colours[0x20000];
 static s32 screen_width = 384;
 static s32 screen_height = 224;
+
+/* the colour RAM entry, converted when it is used (the table of 0x20000 converted colours it replaces cost more than the
+   pixels that read it) */
+#define COLOUR(i)       colour_rgb(cps3_color_ram[(u32)(i) & 0x1FFFF])
 
 #define VREG(ofs)       cps3_be32(cps3_video_reg, ofs)
 #define SPRITE_RAM32(i) cps3_be32(cps3_sprite_ram, (u32)(i) * 4)
 
-static u32 colour_rgb(u16 data) {
+static inline u32 colour_rgb(u16 data) {
     u32 r = (data & 0x1F) << 3;
     u32 g = ((data >> 5) & 0x1F) << 3;
     u32 b = ((data >> 10) & 0x1F) << 3;
@@ -319,17 +322,17 @@ static void draw_tile8(u32* frame, s32 pitch, s32 line, u32 tile, u32 pal, s32 f
         u32 c = (px & 1) ? (b >> 4) : (b & 0xF);
         s32 dx = sx + x;
         if (c != 0 && dx >= 0 && dx < screen_width) {
-            frame[line * pitch + dx] = colours[(pal * 16 + c) & 0x1FFFF];
+            frame[line * pitch + dx] = COLOUR(pal * 16 + c);
         }
     }
 }
 
-static void draw_fg_layer(u32* frame, s32 pitch) {
+static void draw_fg_layer(u32* frame, s32 pitch, s32 line0, s32 line1) {
     u16 vscroll = (u16)(((u8)cps3_ss_reg[0x11] << 8) | (u8)cps3_ss_reg[0x10]);
     u32 pal_base = (u8)cps3_ss_reg[0x12];
     s32 scrolly = (-vscroll) & 0x100;
     s32 line;
-    for (line = 0; line < screen_height; line++) {
+    for (line = line0; line < line1; line++) {
         s32 y = line / 8;
         s32 offset = ((line + scrolly) / 8 * 128) & 0x1FFF;
         s32 rowscroll = ss_byte(((line + scrolly - 1) & 0x1FF) * 2 + 0x2000);
@@ -360,57 +363,105 @@ void cps3_video_size(s32* width, s32* height) {
     *height = screen_height;
 }
 
-void cps3_video_render(u32* frame, s32 pitch) {
+/* One frame is drawn in horizontal strips of CPS3_VIDEO_STRIP rows that do not depend on each other (each pixel only sees
+   the sprites, in list order, that cover it), so several threads can take strips. cps3_video_begin fixes the frame's
+   parameters on the calling thread; cps3_video_draw_strip and cps3_video_resolve_strip may then run on any thread, each strip
+   once, with everything else idle (nothing may write the video memory meanwhile). The result is the same pixels as the
+   one-thread order: draw every strip, then resolve every strip. */
+static struct {
+    u32* frame;
+    s32 pitch, w, h;
+    u32 fszx, fszy;
+    int identity;
+    CLIP rclip;
+} fr;
+
+int cps3_video_begin(u32* frame, s32 pitch, s32* draw_strips, s32* resolve_strips) {
     u32 zx = VREG(0x6C) & 0xFF;
     u32 zy = VREG(0x7C) & 0xFF;
-    u32 fszx, fszy;
-    CLIP rclip;
-    s32 x, y, w, h;
+    s32 w, h;
 
     cps3_video_size(&w, &h);
-    for (x = 0; x < 0x20000; x++) {
-        colours[x] = colour_rgb(cps3_color_ram[x]);
-    }
     if (zx > 0x80) {
         zx = 0x80;
     }
     if (zy > 0x80) {
         zy = 0x80;
     }
-    fszx = (zx << 16) / 0x40;
-    fszy = (zy << 16) / 0x40;
-    if (zx == 0x40 && zy == 0x40) {
-        rclip.l = 0;
-        rclip.r = w - 1;
-        rclip.t = 0;
-        rclip.b = h - 1;
+    fr.frame = frame;
+    fr.pitch = pitch;
+    fr.w = w;
+    fr.h = h;
+    fr.fszx = (zx << 16) / 0x40;
+    fr.fszy = (zy << 16) / 0x40;
+    fr.identity = (zx == 0x40 && zy == 0x40);
+    if (fr.identity) {
+        fr.rclip.l = 0;
+        fr.rclip.r = w - 1;
+        fr.rclip.t = 0;
+        fr.rclip.b = h - 1;
     } else {
-        rclip.l = 0;
-        rclip.r = (((u32)w * fszx + 0x8000) >> 16) - 1;
-        rclip.t = 0;
-        rclip.b = (((u32)h * fszy + 0x8000) >> 16) - 1;
+        fr.rclip.l = 0;
+        fr.rclip.r = (((u32)w * fr.fszx + 0x8000) >> 16) - 1;
+        fr.rclip.t = 0;
+        fr.rclip.b = (((u32)h * fr.fszy + 0x8000) >> 16) - 1;
     }
-    if (rclip.r >= RB_W) {
-        rclip.r = RB_W - 1;
+    if (fr.rclip.r >= RB_W) {
+        fr.rclip.r = RB_W - 1;
     }
-    if (rclip.b >= RB_H) {
-        rclip.b = RB_H - 1;
+    if (fr.rclip.b >= RB_H) {
+        fr.rclip.b = RB_H - 1;
     }
-    for (y = rclip.t; y <= rclip.b; y++) {
-        memset(&renderbuffer[y][rclip.l], 0, (rclip.r - rclip.l + 1) * sizeof(u32));
-    }
+    *draw_strips = fr.rclip.b >= 0 ? fr.rclip.b / CPS3_VIDEO_STRIP + 1 : 0;
+    *resolve_strips = (h + CPS3_VIDEO_STRIP - 1) / CPS3_VIDEO_STRIP;
+    /* unfinished character DMA is finished by the drawing itself (cps3_chr_dma_need): one thread only */
+    return cps3_chr_jobs == 0;
+}
 
-    draw_sprites(&rclip);
+/* true when strip i of the drawing and strip i of the resolve cover the same rows, so one thread can do both in a row */
+int cps3_video_strips_fused(void) {
+    return fr.identity;
+}
 
-    for (y = 0; y < h; y++) {
-        u32 sy = (zx == 0x40 && zy == 0x40) ? (u32)y : ((u32)y * fszy) >> 16;
+void cps3_video_draw_strip(s32 i) {
+    CLIP c = fr.rclip;
+    s32 y;
+    c.t = i * CPS3_VIDEO_STRIP;
+    if (c.t + CPS3_VIDEO_STRIP - 1 < c.b) {
+        c.b = c.t + CPS3_VIDEO_STRIP - 1;
+    }
+    for (y = c.t; y <= c.b; y++) {
+        memset(&renderbuffer[y][c.l], 0, (c.r - c.l + 1) * sizeof(u32));
+    }
+    draw_sprites(&c);
+}
+
+void cps3_video_resolve_strip(s32 i) {
+    s32 y0 = i * CPS3_VIDEO_STRIP;
+    s32 y1 = y0 + CPS3_VIDEO_STRIP;
+    s32 x, y;
+    if (y1 > fr.h) {
+        y1 = fr.h;
+    }
+    for (y = y0; y < y1; y++) {
+        u32 sy = fr.identity ? (u32)y : ((u32)y * fr.fszy) >> 16;
         u32 srcx = 0;
-        for (x = 0; x < w; x++) {
-            u32 sx = (zx == 0x40 && zy == 0x40) ? (u32)x : srcx >> 16;
-            frame[y * pitch + x] = colours[renderbuffer[sy][sx] & 0x1FFFF];
-            srcx += fszx;
+        for (x = 0; x < fr.w; x++) {
+            u32 sx = fr.identity ? (u32)x : srcx >> 16;
+            fr.frame[y * fr.pitch + x] = COLOUR(renderbuffer[sy][sx]);
+            srcx += fr.fszx;
         }
     }
+    draw_fg_layer(fr.frame, fr.pitch, y0, y1);
+}
 
-    draw_fg_layer(frame, pitch);
+void cps3_video_render(u32* frame, s32 pitch) {
+    s32 nd, nr, i;
+    cps3_video_begin(frame, pitch, &nd, &nr);
+    for (i = 0; i < nd; i++) {
+        cps3_video_draw_strip(i);
+    }
+    for (i = 0; i < nr; i++) {
+        cps3_video_resolve_strip(i);
+    }
 }

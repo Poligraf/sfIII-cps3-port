@@ -32,6 +32,7 @@ add_executable(sfn
     ${PORT}/cps3/cps3_region.c
     ${PORT}/sys/coro_arm.c
     ${PORT}/sys/divzero_arm.c
+    ${PORT}/pandory/render_pool.c
     ${PORT}/sdl/main_sdl.c)
 target_compile_definitions(sfn PRIVATE SFN_PANDORY=1)
 target_include_directories(sfn PRIVATE ${SFN_SDL2_INCLUDE} ${SFN_ZLIB_INCLUDE} ${PORT}/pandory)
@@ -48,7 +49,10 @@ set(SYM_PREFIX "")
 # per-frame print of the game's input words. Never packaged.
 option(SFN_PANDORY_TEST "Pandory test build: scripted keys, per-frame game state" OFF)
 if(SFN_PANDORY_TEST)
-    target_sources(sfn PRIVATE ${PORT}/pandory/test_probe.c)
+    target_sources(sfn PRIVATE ${PORT}/pandory/test_probe.c ${PORT}/pandory/tests/video_ref.c)
+    # the upstream renderer, compiled a second time under other names, to compare the strip renderer with (tests/video_diff_test.sh)
+    set_source_files_properties(${PORT}/pandory/tests/video_ref.c PROPERTIES
+        COMPILE_DEFINITIONS "cps3_video_render=ref_cps3_video_render;cps3_video_size=ref_cps3_video_size")
     target_compile_definitions(sfn PRIVATE SFN_TEST=1)
     set_source_files_properties(${PORT}/pandory/test_probe.c PROPERTIES
         COMPILE_OPTIONS "-include;${PORT}/include/port_prefix.h;-w;-fpermissive")

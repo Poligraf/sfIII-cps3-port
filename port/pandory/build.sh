@@ -10,6 +10,7 @@ T=$SDK/existing_toolchain_gcc_6.3.1_linaro/bin/arm-linux-gnueabihf; L=$SDK/libra
 cd "$SRC" || exit 1
 set -e
 sh port/pandory/tests/keys_test.sh
+sh port/pandory/tests/video_fuzz.sh --quick
 rm -rf build/pandory
 cmake -S . -B build/pandory -G Ninja -DCMAKE_TOOLCHAIN_FILE=port/pandory/linaro_armhf.cmake -DSFN_PANDORY=ON -DSFN_PANDORY_SDK="$SDK" \
       -DCMAKE_BUILD_TYPE=Release $(command -v ccache >/dev/null && echo -DCMAKE_C_COMPILER_LAUNCHER=ccache)
