@@ -41,6 +41,21 @@ it (SDL's GLES2 renderer, one 384x224 texture). The drawing is cut into strips o
 renderer's (tests above). Game logic stays on one thread: it is the arcade's cooperative program. The sprite blending cannot go to the GPU as it is:
 the arcade ORs alpha bits into the colour *index* buffer, which needs a read of what is already drawn, and a Mali-400 (GLES2, no framebuffer fetch) cannot.
 
+## Pacing (locked to the panel) and PGO
+
+The device's SDL puts a picture up without waiting for the refresh and the panel is 59.52 Hz (the arcade is 59.60), so a timer-paced game loses or
+repeats a picture every few seconds while its fps log says 60. `vblank.c` waits on the kernel's refresh counter (DRM_IOCTL_WAIT_VBLANK, no DRM
+master needed): one game tick per refresh, absolute targets, so a slow frame is paid back by the slack of the next ones; a tick that ends a whole
+refresh late leaves the next picture undrawn. The sound is made at the panel's rate. The profile line counts `refreshes missed` and `irregular steps`
+(a refresh that did not get exactly one new tick). `SFN_VBLANK=0` goes back to the timer; without `/dev/dri/card0` (qemu) the timer paces.
+
+The shipped binary is profile-guided, trained on the cabinet: `sh port/pandory/pgo.sh gen` builds the counting program (`dist/pgo/sfiii-pgo.zip`: binary
+`sfiii_pgo` and launcher `sfiii_pgo.sh`, one thread, no skip, ends itself after 9000 frames and writes the counts to `/tmp/sfiii_gcov`); play a match with it
+(`pdx test sfiii_pgo.sh <dir> <steps>`), tar and pull `/tmp/sfiii_gcov`, `sh port/pandory/pgo.sh collect <tar>`, then
+`sh port/pandory/build.sh --pgo build/pgo-profile`. Measured on the cabinet, same fight: picture 12.0 -> 9.1 ms. The profile only decides how code is laid out
+and inlined: `SFN_TEST` builds and the qemu comparison (same picture, byte for byte) show the output does not change. The assembler `coro_swap` is built
+without counters (they break the stack switch).
+
 ## Tests
 
 * `sh port/pandory/tests/keys_test.sh` : the key logic (every button, the Start filter, the shortcuts) and 8 mutants that must fail.
@@ -55,4 +70,4 @@ the arcade ORs alpha bits into the colour *index* buffer, which needs a read of 
 
 ## Switches
 
-`SFN_PROFILE=1` (frame timing), `SFN_FRAMESKIP=0`, `SFN_THREADS=1..4` (threads that draw the picture; default: the CPU count, at most 4), `SFN_SCALE=auto|integer|fit`, `SFN_SHAPE=square|43`; `settings.ini`: `REGION`, `SCREEN`, `SCALE`.
+`SFN_PROFILE=1` (frame timing), `SFN_FRAMESKIP=0`, `SFN_THREADS=1..4` (threads that draw the picture; default: the CPU count, at most 4), `SFN_VBLANK=0` (a timer paces instead of the panel's refresh), `SFN_SCALE=auto|integer|fit`, `SFN_SHAPE=square|43`; `settings.ini`: `REGION`, `SCREEN`, `SCALE`.

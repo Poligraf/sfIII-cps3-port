@@ -33,6 +33,7 @@ add_executable(sfn
     ${PORT}/sys/coro_arm.c
     ${PORT}/sys/divzero_arm.c
     ${PORT}/pandory/render_pool.c
+    ${PORT}/pandory/vblank.c
     ${PORT}/sdl/main_sdl.c)
 target_compile_definitions(sfn PRIVATE SFN_PANDORY=1)
 # coro_swap is a naked assembler function: profile counters inserted into it break the stack switch (PGO generate build)

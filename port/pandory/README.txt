@@ -46,6 +46,7 @@ FILES IT CREATES
 SWITCHES (in the launcher)
   SFN_PROFILE=1    frame timing every 120 frames to the log (on in this test build)
   SFN_THREADS=n    threads that draw the picture, 1 to 4 (default: the number of CPU cores, at most 4; 1 = the game thread alone)
+  SFN_VBLANK=0     pace the game with a timer instead of the panel's refresh (default: it follows the refresh, 59.52 Hz, so no picture is lost or shown twice)
   SFN_FRAMESKIP=0  never skip a picture (default: a frame that ends more than half a frame late leaves the next picture undrawn; game and sound go on)
 
 Built with Linaro GCC 6.3.1 against the device's SDL 2.0.7. Licence: AGPL-3.0 (LICENSE.txt); some files derive from MAME (BSD-3-Clause, NOTICE.md).

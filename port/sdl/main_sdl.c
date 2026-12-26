@@ -29,6 +29,7 @@
 #include <unistd.h>
 #include "pandory_keys.h"
 #include "render_pool.h"
+#include "vblank.h"
 #endif
 
 #include "types.h"
@@ -319,15 +320,16 @@ static void stretch(const s16* in, u32 n, u32 m) {
 /* Each frame renders the board's samples for a frame: the game reads the voices' state back, so the count must
    not depend on the sound device. The device's clock drifts from the frame rate, so to keep 2-6 frames queued
    the samples are stretched a little (under 1%) on the way out, or a frame of silence goes ahead after a stall. */
+static double sound_per_frame = CPS3_SOUND_RATE / CPS3_FRAME_HZ;     /* the panel's refresh instead, when the game follows it */
 static void sound_frame(void) {
     u32 n;
-    sound_acc += CPS3_SOUND_RATE / CPS3_FRAME_HZ;
+    sound_acc += sound_per_frame;
     n = (u32)sound_acc;
     sound_acc -= n;
     cps3_sound_render(sound_buf, n);
     if (audio_dev != 0) {
         u32 queued = (u32)(SDL_GetQueuedAudioSize(audio_dev) / 4 / audio_ratio);
-        u32 per = (u32)(CPS3_SOUND_RATE / CPS3_FRAME_HZ);
+        u32 per = (u32)sound_per_frame;
         if (queued < per) {
             memset(stretch_buf, 0, per * 4);
             sound_queue(stretch_buf, per);
@@ -680,16 +682,20 @@ static double now_ms(void) {
 }
 
 /* every 120 frames: where a frame's time goes (the budget is 16.8 ms) */
+static double vb_period_ms;
+static unsigned vb_seq;     /* the refresh count the current picture is meant for */
 static double draw_ms;      /* of the picture: the drawing alone (render_pool.c), the rest is upload + scale + present */
+static int vb_irregular;    /* ticks that did not land exactly one refresh after the one before: a picture shown twice, or two ticks in one refresh */
+static int vb_on, vb_missed;        /* following the panel's refresh; refreshes a picture was late for, since the last profile line */
 static void prof_add(double game, double sound, double picture, double wait) {
-    static double sg, ss, sp, sw, sd, since;
+    static double sg, ss, sp, sw, sd, since, worst, worst_game, worst_pic;
     static int n;
     if (n == 0) {
         since = now_ms();
     }
     if (game + sound + picture + wait > 100.0) {    /* a pause: not a frame */
         n = 0;
-        sg = ss = sp = sw = sd = 0;
+        sg = ss = sp = sw = sd = worst = 0;
         return;
     }
     sg += game;
@@ -697,6 +703,11 @@ static void prof_add(double game, double sound, double picture, double wait) {
     sp += picture;
     sw += wait;
     sd += draw_ms;
+    if (game + picture > worst) {
+        worst = game + picture;
+        worst_game = game;
+        worst_pic = picture;
+    }
     if (++n == 120) {
         double dt = now_ms() - since;
         FILE* f = fopen("/proc/self/status", "r");
@@ -710,11 +721,13 @@ static void prof_add(double game, double sound, double picture, double wait) {
         if (f != NULL) {
             fclose(f);
         }
-        fprintf(stderr, "profile: %.1f fps | game %.1f sound %.1f picture %.1f = draw %.1f on %d threads (the sound runs inside it) + upload and present | wait %.1f ms a frame | %d of 120 pictures skipped | rss %ld kB\n",
-                n * 1000.0 / dt, sg / n, ss / n, sp / n, sd / n, rpool_threads(), sw / n, skipped, rss);
+        fprintf(stderr, "profile: %.1f fps | game %.1f sound %.1f picture %.1f = draw %.1f on %d threads (the sound runs inside it) + upload and present | wait %.1f ms a frame | worst frame %.1f ms (game %.1f, picture %.1f) | %d of 120 pictures skipped, %d refreshes missed, %d irregular steps | rss %ld kB\n",
+                n * 1000.0 / dt, sg / n, ss / n, sp / n, sd / n, rpool_threads(), sw / n, worst, worst_game, worst_pic, skipped, vb_missed, vb_irregular, rss);
         n = 0;
-        sg = ss = sp = sw = sd = 0;
+        sg = ss = sp = sw = sd = worst = 0;
         skipped = 0;
+        vb_missed = 0;
+        vb_irregular = 0;
     }
 }
 #endif
@@ -835,6 +848,19 @@ int main(int argc, char** argv) {
             want = atoi(getenv("SFN_THREADS"));
         }
         want = rpool_start(want);
+        {
+            double period;
+            if ((getenv("SFN_VBLANK") == NULL || atoi(getenv("SFN_VBLANK")) != 0) && vb_open(&period)) {
+                vb_on = 1;
+                vb_period_ms = period;
+                vb_seq = vb_count();
+                sound_per_frame = CPS3_SOUND_RATE * period / 1000.0;
+                fprintf(stderr, "display: %.2f Hz refresh, the game follows it (arcade %.2f Hz; SFN_VBLANK=0: a timer paces)\n", 1000.0 / period,
+                        FRAME_HZ);
+            } else {
+                fprintf(stderr, "display: a timer paces the game at %.2f Hz\n", FRAME_HZ);
+            }
+        }
         fprintf(stderr, "render threads: %d (%d CPUs; SFN_THREADS=1 draws on the game thread only)\n", want, SDL_GetCPUCount());
     }
     fprintf(stderr, "profile: %s\n", prof_on ? "on" : "off (set SFN_PROFILE=1 in the launcher)");
@@ -959,6 +985,45 @@ int main(int argc, char** argv) {
         }
 #endif
 
+#ifdef SFN_PANDORY
+        if (vb_on) {
+            /* one game tick per refresh: wait for the refresh this picture is shown on. A tick that ends after it was
+               missed that refresh (late) and the next picture is not drawn, so the next tick is short and catches up. */
+            double wa = now_ms(), wait_ms;
+            unsigned got;
+            int late;
+            vb_seq++;
+            got = vb_wait_until(vb_seq);
+            wait_ms = now_ms() - wa;
+            if (got == 0xFFFFFFFFu) {
+                vb_on = 0;
+                sound_per_frame = CPS3_SOUND_RATE / CPS3_FRAME_HZ;
+                next = SDL_GetPerformanceCounter();
+                wait_ms = 0;
+                late = 0;
+            } else {
+                late = (int)(got - vb_seq);
+                if (late >= 12) {               /* a pause or a stall, not a late frame */
+                    vb_seq = got;
+                    late = 0;
+                    next = SDL_GetPerformanceCounter();
+                }
+            }
+            {
+                static unsigned last_got;
+                if (last_got != 0 && vb_on && got - last_got != 1 && late < 12) {
+                    vb_irregular++;
+                }
+                last_got = got;
+            }
+            skip_picture = frameskip_on && !skip_picture && late >= 1;
+            vb_missed += late > 0 ? late : 0;
+            if (prof_on) {
+                prof_add(t1 - t0, sound_ms, t3 - t2, wait_ms);
+            }
+            continue;
+        }
+#endif
         next += (Uint64)(freq / FRAME_HZ);
         {
             Uint64 now = SDL_GetPerformanceCounter();
