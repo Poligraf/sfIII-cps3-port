@@ -1,10 +1,11 @@
 #!/bin/sh
 # Pandory DX build + package for Street Fighter III New Generation.
-#   sh port/pandory/build.sh [--sdk /opt/pandorydx] [--out <dist folder>]
+#   sh port/pandory/build.sh [--sdk /opt/pandorydx] [--out <dist folder>] [--pgo <folder with the .gcda counts>: see pgo.sh]
 # Clean build with the Linaro GCC 6.3.1 of the toolchain checkout, checks (SDL imports, glibc, NEEDED), stages and zips
 # <out>/sfiii.zip, runs the unit tests, and audits the zip when the toolchain checkout has tools/audit_pkg.sh or ports/.cache/audit_pkg.sh.
 SDK=/opt/pandorydx; SRC=$(cd "$(dirname "$0")/../.." && pwd); OUT=$SRC/../dist
-while [ $# -gt 0 ]; do case "$1" in --sdk) SDK=$2; shift 2;; --out) OUT=$2; shift 2;; *) echo "unknown option $1"; exit 2;; esac; done
+PGO=""
+while [ $# -gt 0 ]; do case "$1" in --sdk) SDK=$2; shift 2;; --out) OUT=$2; shift 2;; --pgo) PGO=$(cd "$2" && pwd) || exit 1; shift 2;; *) echo "unknown option $1"; exit 2;; esac; done
 T=$SDK/existing_toolchain_gcc_6.3.1_linaro/bin/arm-linux-gnueabihf; L=$SDK/libraries_from_pandoradx
 [ -x "${T}-gcc" ] || { echo "ERROR: no toolchain in $SDK (existing_toolchain_gcc_6.3.1_linaro)"; exit 1; }
 cd "$SRC" || exit 1
@@ -13,7 +14,7 @@ sh port/pandory/tests/keys_test.sh
 sh port/pandory/tests/video_fuzz.sh --quick
 rm -rf build/pandory
 cmake -S . -B build/pandory -G Ninja -DCMAKE_TOOLCHAIN_FILE=port/pandory/linaro_armhf.cmake -DSFN_PANDORY=ON -DSFN_PANDORY_SDK="$SDK" \
-      -DCMAKE_BUILD_TYPE=Release $(command -v ccache >/dev/null && echo -DCMAKE_C_COMPILER_LAUNCHER=ccache)
+      -DCMAKE_BUILD_TYPE=Release $([ -n "$PGO" ] && echo "-DSFN_PGO=use -DSFN_PGO_DIR=$PGO" || { command -v ccache >/dev/null && echo -DCMAKE_C_COMPILER_LAUNCHER=ccache; })
 cmake --build build/pandory
 BIN=build/pandory/sfn
 # checks (playbook 12): SDL imports exist in the device's libSDL2, glibc at most 2.26, NEEDED only what the device has

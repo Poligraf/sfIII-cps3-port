@@ -18,6 +18,17 @@ else()
     set(SFN_C_STD gnu17)
 endif()
 
+# Profile-guided build (Pandory only, port/pandory/pgo.sh): generate = counts what the program does; use = built with the counts in
+# SFN_PGO_DIR (one folder with the .gcda files). off = the plain build.
+set(SFN_PGO "off" CACHE STRING "Pandory: off | generate | use")
+set(SFN_PGO_DIR "" CACHE PATH "Pandory: the folder with the .gcda files for SFN_PGO=use")
+if(SFN_PANDORY AND SFN_PGO STREQUAL "generate")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fprofile-generate")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fprofile-generate")
+elseif(SFN_PANDORY AND SFN_PGO STREQUAL "use")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fprofile-use=${SFN_PGO_DIR} -fprofile-correction")
+endif()
+
 set(GAME ${CMAKE_SOURCE_DIR}/games/sfn)
 set(PORT ${CMAKE_SOURCE_DIR}/port)
 

@@ -35,6 +35,10 @@ add_executable(sfn
     ${PORT}/pandory/render_pool.c
     ${PORT}/sdl/main_sdl.c)
 target_compile_definitions(sfn PRIVATE SFN_PANDORY=1)
+# coro_swap is a naked assembler function: profile counters inserted into it break the stack switch (PGO generate build)
+if(SFN_PGO STREQUAL "generate")
+    set_source_files_properties(${PORT}/sys/coro_arm.c PROPERTIES COMPILE_OPTIONS "-fno-profile-arcs;-fno-profile-values")
+endif()
 target_include_directories(sfn PRIVATE ${SFN_SDL2_INCLUDE} ${SFN_ZLIB_INCLUDE} ${PORT}/pandory)
 # the device's own libraries: linking against them proves every SDL function used exists there
 target_link_libraries(sfn PRIVATE sfn_game ${SFN_PANDORY_LIBS}/libSDL2-2.0.so.0 ${SFN_PANDORY_LIBS}/libz.so.1 m pthread dl)
