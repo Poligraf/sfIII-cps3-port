@@ -898,7 +898,20 @@ int main(int argc, char** argv) {
 #ifdef SFN_TEST
             compare_frame(w, h);
 #endif
+#ifdef SFN_PANDORY
+            {
+                /* only the picture (and one more row and column of the zeroed buffer, so no filter can see untouched texels):
+                   the texture is 512x256, the picture 384x224 */
+                SDL_Rect up;
+                up.x = 0;
+                up.y = 0;
+                up.w = w + 1 < CPS3_VIDEO_MAX_W ? w + 1 : CPS3_VIDEO_MAX_W;
+                up.h = h + 1 < CPS3_VIDEO_MAX_H ? h + 1 : CPS3_VIDEO_MAX_H;
+                SDL_UpdateTexture(tex, &up, frame, CPS3_VIDEO_MAX_W * 4);
+            }
+#else
             SDL_UpdateTexture(tex, NULL, frame, CPS3_VIDEO_MAX_W * 4);
+#endif
             draw_picture(ren, tex, w, h);
 #ifdef SFN_TEST
             if (getenv("SFN_SHOT_WINDOW") != NULL && frames_done + 1 == exit_frames) {
