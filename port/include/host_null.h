@@ -15,6 +15,11 @@
 
 u32 cps3_low_read_be(u32 addr, u32 size, const char* site);
 
+/* __FILE_NAME__ is GCC 12+; older compilers (Linaro GCC 6.3 for the Pandory DX) give the whole path */
+#ifndef __FILE_NAME__
+#define __FILE_NAME__ __FILE__
+#endif
+
 #define HOST_NULL_STR2(x) #x
 #define HOST_NULL_STR(x) HOST_NULL_STR2(x)
 #define NULL_READ(p, field)                                                                                     \

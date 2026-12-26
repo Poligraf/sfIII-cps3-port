@@ -10,6 +10,14 @@
 cmake_minimum_required(VERSION 3.20)
 project(sfiii_cps3_port C)
 
+# Pandory DX (32-bit ARM Linux, SDL 2.0.7): -DSFN_PANDORY=ON with -DCMAKE_TOOLCHAIN_FILE=port/pandory/linaro_armhf.cmake
+option(SFN_PANDORY "Build for the Pandory DX" OFF)
+if(SFN_PANDORY)
+    set(SFN_C_STD gnu11)    # Linaro GCC 6.3 has no -std=gnu17
+else()
+    set(SFN_C_STD gnu17)
+endif()
+
 set(GAME ${CMAKE_SOURCE_DIR}/games/sfn)
 set(PORT ${CMAKE_SOURCE_DIR}/port)
 
@@ -71,7 +79,7 @@ target_include_directories(sfn_game PUBLIC ${GAME}/include ${PORT}/include)
 target_compile_definitions(sfn_game PUBLIC HOST_PORT=1 HOST_LITTLE_ENDIAN=1)
 # compile the game code the way the arcade compiler treated it: K&R, signed char, wrapping, type punning
 target_compile_options(sfn_game PRIVATE
-    -std=gnu17 -fpermissive -fwrapv -fno-strict-aliasing -fsigned-char -w
+    -std=${SFN_C_STD} -fpermissive -fwrapv -fno-strict-aliasing -fsigned-char -w
     -include ${PORT}/include/port_prefix.h
     # keep data in definition order (checked after linking by port/tools/check_layout.py)
     -fno-toplevel-reorder
@@ -79,6 +87,10 @@ target_compile_options(sfn_game PRIVATE
     -fno-zero-initialized-in-bss)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86|i686|AMD64|i386")
     target_compile_options(sfn_game PRIVATE -malign-data=abi)
+endif()
+if(SFN_PANDORY)
+    # (the toolchain file builds for armv7-a without hardware divide: the game's divisions go through __aeabi_idiv
+    # and divzero_arm.c makes x/0 and x%0 return 0, as the arcade's compiler did)
 endif()
 # Optimised (-O2). Where the game reads the value of a function that can end without returning one, the
 # function returns what the board leaves in R0 there (#ifdef HOST_PORT, from the program's disassembly).
@@ -119,6 +131,8 @@ if(NINTENDO_3DS)
         target_link_options(sfn PRIVATE "-Wl,--wrap=${fn}")
     endforeach()
     set(SYM_PREFIX "")
+elseif(SFN_PANDORY)
+    include(${PORT}/pandory/pandory.cmake)
 else()
     find_package(SDL2 REQUIRED)
     add_executable(sfn WIN32
@@ -133,7 +147,7 @@ else()
     set(SYM_PREFIX "_")     # i686 C symbols have a leading underscore
 endif()
 target_include_directories(sfn PRIVATE ${PORT}/sys)
-target_compile_options(sfn PRIVATE -O2 -std=gnu17 -fwrapv -fno-strict-aliasing -fsigned-char -fno-delete-null-pointer-checks
+target_compile_options(sfn PRIVATE -O2 -std=${SFN_C_STD} -fwrapv -fno-strict-aliasing -fsigned-char -fno-delete-null-pointer-checks
                        -Wall -Wno-unused-variable)
 
 add_custom_command(TARGET sfn POST_BUILD

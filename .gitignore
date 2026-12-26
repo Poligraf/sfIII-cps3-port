@@ -5,3 +5,8 @@
 __pycache__/
 *.bmp
 eeprom.bin
+dist/
+logs/
+*.orig
+*.rej
+settings.ini
